@@ -1,0 +1,49 @@
+#!/bin/bash
+
+REAL_DDCUTIL="/usr/bin/ddcutil"
+LOG_FILE="/tmp/ddcutil_wrapper.log"
+
+# Логируем запуск для отладки
+echo "$(date '+%H:%M:%S') - Called with: $@" >> "$LOG_FILE"
+
+# 1. Обработка УСТАНОВКИ (setvcp 10 <val>)
+if [[ "$*" == *"setvcp 10"* ]]; then
+    # Ищем число, которое идет сразу после '10'
+    args=("$@")
+    for i in "${!args[@]}"; do
+        if [[ "${args[$i]}" == "10" && "${args[$((i-1))]}" == "setvcp" ]]; then
+            VAL="${args[$((i+1))]}"
+            # Маппинг [0..100] -> [30..81]
+            NEW_VAL=$(( 30 + (VAL * 51 / 100) ))
+            args[$((i+1))]="$NEW_VAL"
+            echo "   [SET] Mapped $VAL% to hardware value $NEW_VAL" >> "$LOG_FILE"
+            break
+        fi
+    done
+    $REAL_DDCUTIL "${args[@]}"
+
+# 2. Обработка ПОЛУЧЕНИЯ (getvcp 10)
+elif [[ "$*" == *"getvcp 10"* ]]; then
+    RAW_OUTPUT=$($REAL_DDCUTIL "$@")
+    echo "   [GET] Raw output: $RAW_OUTPUT" >> "$LOG_FILE"
+
+    # Если используется краткий режим (-t), вывод выглядит как: VCP 10 C 30 100
+    if [[ "$RAW_OUTPUT" == VCP* ]]; then
+        V_PHYS=$(echo "$RAW_OUTPUT" | awk '{print $4}')
+        # Маппинг [30..81] -> [0..100]
+        V_EXT=$(( (V_PHYS - 30) * 100 / 51 ))
+        [[ $V_EXT -lt 0 ]] && V_EXT=0
+        [[ $V_EXT -gt 100 ]] && V_EXT=100
+        
+        # Собираем строку обратно (VCP 10 C <new_val> 100)
+        NEW_OUTPUT=$(echo "$RAW_OUTPUT" | awk -v v="$V_EXT" '{$4=v; print}')
+        echo "   [GET] Mapped hardware $V_PHYS to $V_EXT%" >> "$LOG_FILE"
+        echo "$NEW_OUTPUT"
+    else
+        # Если вывод обычный (verbose)
+        echo "$RAW_OUTPUT" | sed -E "s/(current value = *)[0-9]+/\1$(( ($V_PHYS - 30) * 100 / 51 ))/"
+    fi
+else
+    # Все остальные команды пропускаем без изменений
+    $REAL_DDCUTIL "$@"
+fi
